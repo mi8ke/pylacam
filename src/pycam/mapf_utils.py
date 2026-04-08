@@ -241,7 +241,10 @@ def is_valid_coord(grid: Grid, coord: Coord) -> bool:
 
 
 def get_neighbors(grid: Grid, coord: Coord) -> list[Coord]:
-    """Get all valid neighboring coordinates (4-connected).
+    """Get all valid neighboring coordinates (8-connected).
+
+    Diagonal moves are only allowed when both adjacent cardinal cells are
+    passable (no corner-cutting through walls).
 
     Args:
         grid: The grid map.
@@ -259,18 +262,33 @@ def get_neighbors(grid: Grid, coord: Coord) -> list[Coord]:
         return neigh
 
     y, x = coord
+    H, W = grid.shape
 
+    # cardinal directions
     if x > 0 and grid[y, x - 1]:
         neigh.append((y, x - 1))
 
-    if x < grid.shape[1] - 1 and grid[y, x + 1]:
+    if x < W - 1 and grid[y, x + 1]:
         neigh.append((y, x + 1))
 
     if y > 0 and grid[y - 1, x]:
         neigh.append((y - 1, x))
 
-    if y < grid.shape[0] - 1 and grid[y + 1, x]:
+    if y < H - 1 and grid[y + 1, x]:
         neigh.append((y + 1, x))
+
+    # diagonal directions (no corner-cutting: both adjacent cardinal cells must be passable)
+    if x > 0 and y > 0 and grid[y, x - 1] and grid[y - 1, x] and grid[y - 1, x - 1]:
+        neigh.append((y - 1, x - 1))
+
+    if x < W - 1 and y > 0 and grid[y, x + 1] and grid[y - 1, x] and grid[y - 1, x + 1]:
+        neigh.append((y - 1, x + 1))
+
+    if x > 0 and y < H - 1 and grid[y, x - 1] and grid[y + 1, x] and grid[y + 1, x - 1]:
+        neigh.append((y + 1, x - 1))
+
+    if x < W - 1 and y < H - 1 and grid[y, x + 1] and grid[y + 1, x] and grid[y + 1, x + 1]:
+        neigh.append((y + 1, x + 1))
 
     return neigh
 

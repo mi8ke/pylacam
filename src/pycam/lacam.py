@@ -60,8 +60,8 @@ NO_AGENT: int = np.iinfo(np.int32).max
 NO_LOCATION: Coord = (np.iinfo(np.int32).max, np.iinfo(np.int32).max)
 """Sentinel coordinate indicating an unassigned location."""
 
-ACTIONS = [(-1, 0), (0, 1), (1, 0), (0, -1), (0, 0)]  # d_y, d_x
-"""Possible actions: up, right, down, left, stay."""
+ACTIONS = [(-1, 0), (0, 1), (1, 0), (0, -1), (-1, -1), (-1, 1), (1, -1), (1, 1), (0, 0)]  # d_y, d_x
+"""Possible actions: up, right, down, left, up-left, up-right, down-left, down-right, stay."""
 
 
 @dataclass

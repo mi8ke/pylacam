@@ -54,12 +54,12 @@ def test_get_neighbors():
     grid = get_grid(map_name)
     # (y, x)
     neigh = get_neighbors(grid, (0, 1))
-    assert len(neigh) == 2
-    assert (1, 1) in neigh and (0, 2) in neigh
+    assert len(neigh) == 3
+    assert (1, 1) in neigh and (0, 2) in neigh and (1, 2) in neigh
 
     neigh = get_neighbors(grid, (1, 1))
-    assert len(neigh) == 3
-    assert (0, 1) in neigh and (1, 0) in neigh and (1, 2) in neigh
+    assert len(neigh) == 4
+    assert (0, 1) in neigh and (1, 0) in neigh and (1, 2) in neigh and (0, 2) in neigh
 
     # invalid check
     neigh = get_neighbors(grid, (0, 0))
@@ -123,14 +123,14 @@ def test_is_valid_mapf_solution():
         ],
     )
 
-    # non-connected path
+    # non-connected path: (0,1)->(1,0) is blocked by corner-cutting through wall at (0,0)
     assert not is_valid_mapf_solution(
         grid,
         starts,
         goals,
         [
             Config([(0, 1), (1, 2)]),
-            Config([(1, 2), (1, 1)]),
+            Config([(1, 0), (1, 1)]),
             Config([(1, 2), (1, 0)]),
         ],
     )

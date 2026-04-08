@@ -20,5 +20,5 @@ def test_LaCAM():
     planner = LaCAM()
     solution = planner.solve(grid=grid, starts=starts, goals=goals, flg_star=True)
     assert is_valid_mapf_solution(grid, starts, goals, solution)
-    assert get_sum_of_loss(solution) == 6
+    assert get_sum_of_loss(solution) == 4
     save_configs_for_visualizer(solution, DIR / "local" / "lacam-example.txt")
