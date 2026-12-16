@@ -62,6 +62,9 @@ def warehouse_map(
 ) -> KGrid:
     """MAPF_compare warehouse layout, enlarged and subdivided.
 
+    All stations lie on one parity class (odd, odd) because rest-to-rest motion
+    of the §3.1 model only changes each coordinate by an even number of cells.
+
     Coarse layout (1 coarse cell = 1 m, as in MAPF_compare/mapf_rtlacam_compare.py):
     shelf columns at even coarse columns in the top ``shelf_depth`` rows and the
     bottom ``shelf_depth`` rows, open floor in between; pickups on the first open
@@ -98,8 +101,10 @@ def corridor_map(
     for k in range(1, n_corridors + 1):
         y0 = k * gap - corridor_w // 2
         a[y0 : y0 + corridor_w, room_w : room_w + corridor_len] = True
-    pickups = [(2 + 3 * (i % 2), y) for i, y in enumerate(range(2, H - 2, 3))]
-    deliveries = [(W - 3 - 3 * (i % 2), y) for i, y in enumerate(range(2, H - 2, 3))]
+    # stations on the even/even lattice: rest-to-rest motion of the §3.1 model
+    # only reaches cells of the same parity (see §12 note in docs)
+    pickups = [(2 + 2 * (i % 2), y) for i, y in enumerate(range(2, H - 2, 4))]
+    deliveries = [(W - 4 - 2 * (i % 2), y) for i, y in enumerate(range(2, H - 2, 4))]
     return KGrid(a, name=f"corridor{W}x{H}", pickups=pickups, deliveries=deliveries)
 
 
@@ -115,3 +120,31 @@ def load_map(path: str | Path) -> KGrid:
     from ..mapf_utils import get_grid
 
     return KGrid(get_grid(path), name=Path(path).stem)
+
+
+def parity_class(cell: Cell) -> tuple[int, int]:
+    return (cell[0] % 2, cell[1] % 2)
+
+
+def random_free_cells(grid: KGrid, footprint, n: int, rng, parity: tuple[int, int] | None = None,
+                      region: np.ndarray | None = None) -> list[Cell]:
+    """n centre cells with pairwise-disjoint, obstacle-free footprints."""
+    ok = grid.footprint_ok_mask(footprint)
+    if region is not None:
+        ok &= region
+    ys, xs = np.nonzero(ok)
+    cand = [(int(x), int(y)) for x, y in zip(xs, ys)
+            if parity is None or parity_class((int(x), int(y))) == parity]
+    rng.shuffle(cand)
+    used: set[tuple[int, int]] = set()
+    out: list[Cell] = []
+    for x, y in cand:
+        cells = {(x + dx, y + dy) for dx, dy in footprint}
+        if used.isdisjoint(cells):
+            used |= cells
+            out.append((x, y))
+            if len(out) == n:
+                break
+    if len(out) < n:
+        raise ValueError(f"could only place {len(out)} of {n} agents")
+    return out
