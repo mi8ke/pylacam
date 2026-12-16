@@ -1,0 +1,14 @@
+# Kinodynamic LaCAM parameters (design doc §4)
+cell_size: 0.25          # c [m]
+a_max: 0.5               # [m/s^2]  (machine spec; placeholder)
+v_max: 1.5               # [m/s] -> V derived from §3.2 (here V = 3, dt = 1.0 s)
+accel_limit_mode: per_axis   # per_axis | norm
+V: null                  # null = derive from v_max
+footprint: {half_x: 1, half_y: 1}   # 3x3 cells = 0.75 m incl. tracking margin
+generator: C             # A | B | C | B_with_invariant
+horizon_L: 2
+topk_B: 32
+replan_hz: 10
+heuristic: exact         # exact | approx
+tracking_margin_cells: 0.5
+unit_dt: null            # baseline A step [s]; null = c / v_max
