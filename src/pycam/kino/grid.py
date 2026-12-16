@@ -127,8 +127,19 @@ def parity_class(cell: Cell) -> tuple[int, int]:
 
 
 def random_free_cells(grid: KGrid, footprint, n: int, rng, parity: tuple[int, int] | None = None,
-                      region: np.ndarray | None = None) -> list[Cell]:
-    """n centre cells with pairwise-disjoint, obstacle-free footprints."""
+                      region: np.ndarray | None = None, tries: int = 50) -> list[Cell]:
+    """n centre cells with pairwise-disjoint, obstacle-free footprints.
+
+    Greedy random placement, restarted up to ``tries`` times (dense maps)."""
+    for _ in range(tries - 1):
+        try:
+            return _random_free_cells_once(grid, footprint, n, rng, parity, region)
+        except ValueError:
+            pass
+    return _random_free_cells_once(grid, footprint, n, rng, parity, region)
+
+
+def _random_free_cells_once(grid, footprint, n, rng, parity, region) -> list[Cell]:
     ok = grid.footprint_ok_mask(footprint)
     if region is not None:
         ok &= region
