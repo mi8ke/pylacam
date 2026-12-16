@@ -72,6 +72,7 @@ class KinoLaCAM:
         self.stats = SearchStats()
         self.priorities: list[float] | None = None
         self.root_constraints: dict[int, Action] = {}
+        self.exp_time_est = 0.0  # running max-ish estimate of one low-level expansion [s]
 
     # ----------------------------------------------------------------- costs
     def h_value(self, Q: Config) -> int:
@@ -119,7 +120,12 @@ class KinoLaCAM:
         OPEN, EXPLORED = self.OPEN, self.EXPLORED
         m, gen = self.m, self.gen
         budget = max_lowlevel
-        while OPEN and time.perf_counter() < deadline:
+        while OPEN:
+            now = time.perf_counter()
+            # stop early if one more expansion would likely overrun the deadline;
+            # never before the root has produced a candidate for the next commit
+            if now >= deadline or (now + self.exp_time_est >= deadline and self.root.neighbors):
+                break
             if budget is not None:
                 if budget <= 0:
                     break
@@ -156,6 +162,7 @@ class KinoLaCAM:
             Q_to = gen.generate(N.Q, cons, N.order) if cons is not None else None
             if Q_to is None:
                 self.stats.deadends += 1
+                self._note_time(now)
                 continue
             if Q_to in EXPLORED:
                 N_known = EXPLORED[Q_to]
@@ -180,6 +187,12 @@ class KinoLaCAM:
                 N.neighbors.add(N_new)
                 OPEN.appendleft(N_new)
                 EXPLORED[Q_to] = N_new
+            self._note_time(now)
+
+    def _note_time(self, t0: float) -> None:
+        dt = time.perf_counter() - t0
+        # decay slowly, follow spikes immediately (conservative for deadlines)
+        self.exp_time_est = max(dt, 0.95 * self.exp_time_est)
 
     # ---------------------------------------------------------------- output
     @staticmethod
