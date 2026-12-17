@@ -9,7 +9,10 @@ committed Q_{k+1} and must commit Q_{k+2} within one cycle (1 / replan_hz).
   for every agent, which is valid and keeps I by the lemma (§3.5).
 * mode C: I(Q_{k+2}) is asserted every cycle; pure B is rejected (§8).
 * a robot whose tracking error exceeds ``tracking_margin_cells`` is an anomaly:
-  β is forced for it in the next commit and the event is logged.
+  β is forced for it in the next commit and the event is logged.  In mode Ct
+  (§12-16 Ct-8) agents may share space at different times, so β is also forced
+  for every agent whose reservation region in the transition being executed
+  overlaps that of a braking agent (transitive closure).
 * delay injection (I3): extra wall time inside a planning cycle, and per-agent
   execution lag.  Delays are only measured, never compensated.
 """
@@ -56,6 +59,7 @@ class StepRecord:
     tasks_done: int
     violation: str | None = None
     t_house_ms: float = 0.0  # housekeeping after the commit (tree teardown, young-gen GC)
+    forced: list[int] = field(default_factory=list)  # agents forced to β (anomalies + closure)
 
 
 def _pos(s: AgentState, s2: AgentState, tau: float, kind: str) -> tuple[float, float]:
@@ -159,6 +163,31 @@ class RealTimeRunner:
             out[i] = err
         return out
 
+    def brake_closure(self, seeds: list[int]) -> list[int]:
+        """Agents to brake with ``seeds``: transitive closure of "reservation regions
+        overlap in the transition being executed" (Ct-8).  In mode C regions are
+        disjoint, so this returns ``seeds``."""
+        if not self.m.timed:
+            return sorted(set(seeds))
+        Qa, Qb = self.history[-2], self.history[-1]
+        acts = infer_actions(Qa, Qb, self.kind)
+        pad = self.m.ct.pad
+        regs = [self.m.R_lookup_cells(s, a, pad) for s, a in zip(Qa, acts)]
+        own: dict[int, list[int]] = {}
+        for j, s in enumerate(Qa):
+            for c in self.m.R_cells(s, acts[j]):
+                own.setdefault(c, []).append(j)
+        out = set(seeds)
+        stack = list(seeds)
+        while stack:
+            i = stack.pop()
+            for c in regs[i]:
+                for j in own.get(c, ()):
+                    if j not in out:
+                        out.add(j)
+                        stack.append(j)
+        return sorted(out)
+
     def _plan_pos(self, i: int, t: float) -> tuple[float, float]:
         H = self.history
         j = min(int(np.floor(t)), len(H) - 2)
@@ -177,7 +206,8 @@ class RealTimeRunner:
         anomalies = [i for i, e in errs.items() if e > self.p.tracking_margin_cells]
         for i in anomalies:
             self.anomaly_log.append((self.k, i, errs[i]))
-        cons = {i: self.m.beta(Q1[i]) for i in anomalies}
+        forced = self.brake_closure(anomalies) if anomalies else []
+        cons = {i: self.m.beta(Q1[i]) for i in forced}
 
         pri = [float(self.k - self.assigned_at[i]) for i in range(len(Q1))]
         L = self.lacam
@@ -216,10 +246,18 @@ class RealTimeRunner:
             if not self.m.invariant(Q2):
                 raise InvariantViolation(f"step {self.k}: committed configuration violates I")
         if self.verify_each_step:
-            violation = verify.check_transition(self.grid.passable, self.p.footprint, Q1, Q2,
-                                                "C", self.kind, self.m.V)
-            if violation is None and not verify.check_invariant(
-                    self.grid.passable, self.p.footprint, Q2, self.kind):
+            if self.m.timed:
+                violation = verify.check_transition_time(
+                    self.grid.passable, self.p.footprint, Q1, Q2, self.kind, self.m.V,
+                    self.p.clearance_cells)
+                inv_ok = violation is not None or verify.check_invariant_time(
+                    self.grid.passable, self.p.footprint, Q2, self.kind, self.p.clearance_cells)
+            else:
+                violation = verify.check_transition(self.grid.passable, self.p.footprint, Q1, Q2,
+                                                    "C", self.kind, self.m.V)
+                inv_ok = violation is not None or verify.check_invariant(
+                    self.grid.passable, self.p.footprint, Q2, self.kind)
+            if not inv_ok:
                 violation = "independent invariant check failed"
         if self.log_regions:
             acts = infer_actions(Q1, Q2, self.kind)
@@ -241,7 +279,7 @@ class RealTimeRunner:
         t_house = time.perf_counter() - h0
         rec = StepRecord(self.k, t_first * 1e3, t_cycle * 1e3, overrun, source,
                          L.stats.lowlevel - l0, L.stats.deadends - d0, L.stats.nodes - n0,
-                         anomalies, self.tasks_done, violation, t_house * 1e3)
+                         anomalies, self.tasks_done, violation, t_house * 1e3, forced)
         self.records.append(rec)
         self.k += 1
         return rec
@@ -296,6 +334,9 @@ class RealTimeRunner:
             "nodes": int(sum(r.nodes for r in rec)),
             "lowlevel": int(sum(r.lowlevel for r in rec)),
             "anomalies": len(self.anomaly_log),
+            "forced_beta": int(sum(len(r.forced) for r in rec)),
+            "push_attempts": self.gen.stats.push_attempts,
+            "push_success": self.gen.stats.push_success,
             "violations": int(sum(r.violation is not None for r in rec)),
             "min_dist_m": verify.min_pairwise_distance(self.history, self.p.cell_size, self.kind),
             "accel_reversals": verify.accel_reversals(self.history, self.kind),

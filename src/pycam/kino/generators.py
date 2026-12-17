@@ -75,6 +75,8 @@ class BrakePIBT:
         return out
 
     def generate(self, Q: Config, constraints: dict[int, Action], order: list[int]) -> Config | None:
+        if self.m.ct is not None:
+            return self._generate_time(Q, constraints, order)
         self.stats.calls += 1
         m = self.m
         n = len(Q)
@@ -133,6 +135,99 @@ class BrakePIBT:
             return False
 
         # constrained agents first: their fixed action must not be pre-empted
+        seq = [i for i in order if i in constraints] + [i for i in order if i not in constraints]
+        for i in seq:
+            if decided[i] is not None:
+                continue
+            if not pibt(i, None):
+                stats.none += 1
+                self.last_fail = i
+                return None
+        return tuple(m.step(Q[i], decided[i]) for i in range(n))  # type: ignore[arg-type]
+
+
+    def _generate_time(self, Q: Config, constraints: dict[int, Action],
+                       order: list[int]) -> Config | None:
+        """Brake-PIBT in mode Ct (§12-16 Ct-7).
+
+        Same control flow as the static version; the conflict tests become
+        trajectory tests (static R overlap is only the broad phase):
+        * a decided agent k blocks action a of i iff T(Q_i, a) collides with T(Q_k, a_k);
+        * J = undecided j whose braking trajectory T_β(Q_j) collides with T(Q_i, a).
+        """
+        self.stats.calls += 1
+        m = self.m
+        ct = m.ct
+        n = len(Q)
+        Bown: dict[int, list[int]] = {}
+        betas = [m.beta(s) for s in Q]
+        for j, s in enumerate(Q):
+            b = m.B_cells(s)
+            if b is None:
+                raise ValueError(f"agent {j}: braking region hits an obstacle (I_T violated)")
+            for c in b:
+                Bown.setdefault(c, []).append(j)
+        resv: dict[int, list[int]] = {}
+        decided: list[Action | None] = [None] * n
+        log: list[tuple[int, int]] = []  # (0, cell) reservation | (1, agent) decision
+        stats = self.stats
+        collide = ct.collide
+
+        def undo(mark: int) -> None:
+            while len(log) > mark:
+                kind, x = log.pop()
+                if kind == 0:
+                    lst = resv[x]
+                    lst.pop()
+                    if not lst:
+                        del resv[x]
+                else:
+                    decided[x] = None
+
+        def pibt(i: int, parent: int | None) -> bool:
+            s = Q[i]
+            cands = [constraints[i]] if i in constraints else self.candidates(i, s)
+            for a in cands:
+                R = m.R_cells(s, a)
+                if R is None:
+                    continue
+                look = ct.lookup_cells(s, a)
+                near_dec: set[int] = set()
+                near_und: set[int] = set()
+                for c in look:
+                    l = resv.get(c)
+                    if l:
+                        near_dec.update(l)
+                    l = Bown.get(c)
+                    if l:
+                        near_und.update(l)
+                if any(collide(Q[k], decided[k], s, a) for k in near_dec):  # type: ignore[arg-type]
+                    continue
+                near_und.discard(i)
+                J = {j for j in near_und
+                     if decided[j] is None and collide(Q[j], betas[j], s, a)}
+                if any(Q[j].vx or Q[j].vy for j in J):
+                    continue  # never push moving agents
+                if len(J) > 1:
+                    continue  # first version: push at most one agent
+                if parent is not None and parent in J:
+                    continue
+                mark = len(log)
+                for c in R:
+                    resv.setdefault(c, []).append(i)
+                    log.append((0, c))
+                decided[i] = a
+                log.append((1, i))
+                if J:
+                    j = next(iter(J))
+                    stats.push_attempts += 1
+                    if not pibt(j, i):
+                        undo(mark)
+                        continue
+                    stats.push_success += 1
+                return True
+            return False
+
         seq = [i for i in order if i in constraints] + [i for i in order if i not in constraints]
         for i in seq:
             if decided[i] is not None:

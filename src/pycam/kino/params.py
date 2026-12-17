@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 GENERATORS = ("A", "B", "C", "B_with_invariant")
+VALIDITY = ("static", "time")
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,9 @@ class KinoParams:
     heuristic: str = "exact"  # exact | approx  (§5.3)
     tracking_margin_cells: float = 0.5  # allowed tracking error before anomaly (§8.1)
     unit_dt: float | None = None  # step length of baseline A [s]; default c / v_max
+    # --- mode Ct (design doc §12-16) ---
+    validity: str = "static"  # static = mode C (§3.6) | time = mode Ct (time-indexed)
+    clearance_cells: float = 0.0  # extra separation added to the footprint width in Ct
 
     def __post_init__(self) -> None:
         if self.accel_limit_mode not in ("per_axis", "norm"):
@@ -44,6 +48,10 @@ class KinoParams:
             raise ValueError(f"unknown generator: {self.generator}")
         if self.horizon_L < 1:
             raise ValueError("horizon_L must be >= 1")
+        if self.validity not in VALIDITY:
+            raise ValueError(f"unknown validity: {self.validity}")
+        if self.clearance_cells < 0:
+            raise ValueError("clearance_cells must be >= 0")
 
     # ---- derived quantities -------------------------------------------------
     @property

@@ -55,6 +55,14 @@ class MotionModel:
         self._abs_cache: dict[tuple, frozenset[int] | None] = {}
         self._passable = grid.passable
         self.W, self.H = grid.W, grid.H
+        self._Rpad_rel: dict[tuple[int, int, int, int, int], Offsets] = {}
+        # mode Ct (§12-16): exact time-indexed pairwise tests
+        self.timed = params.validity == "time"
+        self.ct = None
+        if self.timed:
+            from .ct import TimeChecker
+
+            self.ct = TimeChecker(self, params.clearance_cells)
 
     # ---- kinematics ---------------------------------------------------------
     def next_v(self, vx: int, vy: int, a: Action) -> tuple[int, int] | None:
@@ -146,6 +154,20 @@ class MotionModel:
             self._R_rel[key] = r
         return r
 
+    def R_pad_rel(self, vx: int, vy: int, a: Action, pad: int) -> Offsets | None:
+        if pad <= 0:
+            return self.R_rel(vx, vy, a)
+        key = (vx, vy, a[0], a[1], pad)
+        r = self._Rpad_rel.get(key)
+        if r is None:
+            base = self.R_rel(vx, vy, a)
+            if base is None:
+                return None
+            r = frozenset((x + dx, y + dy) for x, y in base
+                          for dx in range(-pad, pad + 1) for dy in range(-pad, pad + 1))
+            self._Rpad_rel[key] = r
+        return r
+
     # ---- absolute regions (cell ids; None if touching an obstacle) ----------
     def _absolute(self, px: int, py: int, rel: Offsets) -> frozenset[int] | None:
         W, H, P = self.W, self.H, self._passable
@@ -183,6 +205,22 @@ class MotionModel:
         self._abs_cache[key] = r
         return r
 
+    def R_lookup_cells(self, s: AgentState, a: Action, pad: int) -> frozenset[int] | None:
+        """R(s, a) dilated by ``pad`` cells, clipped to the map (neighbour lookup only)."""
+        if pad <= 0:
+            return self.R_cells(s, a)
+        key = (4, s, a, pad)
+        if key in self._abs_cache:
+            return self._abs_cache[key]
+        rel = self.R_pad_rel(s.vx, s.vy, a, pad)
+        r = None
+        if rel is not None:
+            W, H = self.W, self.H
+            r = frozenset((s.py + oy) * W + s.px + ox for ox, oy in rel
+                          if 0 <= s.px + ox < W and 0 <= s.py + oy < H)
+        self._abs_cache[key] = r
+        return r
+
     def footprint_cells(self, s: AgentState) -> frozenset[int] | None:
         key = (3, s.px, s.py)
         if key in self._abs_cache:
@@ -206,6 +244,12 @@ class MotionModel:
 
     # ---- invariant ----------------------------------------------------------
     def invariant(self, Q: Config) -> bool:
+        """I(Q) (§3.5, §12-1), or I_T(Q) in mode Ct (§12-16 Ct-4)."""
+        if self.ct is not None:
+            return self.ct.invariant(Q)
+        return self.invariant_static(Q)
+
+    def invariant_static(self, Q: Config) -> bool:
         """I(Q): braking regions pairwise disjoint and obstacle-free (§3.5, §12-1)."""
         seen: set[int] = set()
         for s in Q:

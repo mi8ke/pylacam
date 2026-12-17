@@ -36,7 +36,7 @@ _CACHE: dict = {}
 
 def _model(map_name: str, params: KinoParams):
     kind = "unit" if params.generator == "A" else "accel"
-    key = (map_name, kind)
+    key = (map_name, kind, params.validity)
     if key not in _CACHE:
         g = MAPS[map_name]()
         m = MotionModel(g, params)
@@ -46,7 +46,7 @@ def _model(map_name: str, params: KinoParams):
 
 def run_oneshot(job: dict) -> dict:
     map_name, gen, n, seed, tl = job["map"], job["gen"], job["agents"], job["seed"], job["time_limit_s"]
-    p = KinoParams(generator=gen)
+    p = KinoParams(generator=gen, validity=job.get("validity", "static"))
     g, m, ht = _model(map_name, p)
     par = parity_class(g.pickups[0])
     rng = np.random.default_rng(seed)
@@ -60,14 +60,18 @@ def run_oneshot(job: dict) -> dict:
     sol = L.solve(tuple(AgentState(x, y) for x, y in starts), time_limit_ms=tl * 1000)
     t = time.perf_counter() - t0
     ok = bool(sol)
-    row = dict(map=map_name, gen=gen, agents=n, seed=seed, success=int(ok),
+    row = dict(map=map_name, gen=gen, validity=p.validity, agents=n, seed=seed, success=int(ok),
                plan_time_ms=t * 1e3, nodes=L.stats.nodes, lowlevel=L.stats.lowlevel,
                deadends=L.stats.deadends, push_attempts=genr.stats.push_attempts,
                push_success=genr.stats.push_success, makespan_steps="", makespan_s="",
                sum_of_costs="", valid="", min_dist_m="", accel_reversals="", max_accel="")
     if ok:
         mode = "B" if gen == "B" else "C"
-        why = verify.check_solution(g.passable, p.footprint, sol, mode, m.kind, m.V)
+        if m.timed and gen != "B":
+            why = verify.check_solution_time(g.passable, p.footprint, sol, m.kind, m.V,
+                                             p.clearance_cells)
+        else:
+            why = verify.check_solution(g.passable, p.footprint, sol, mode, m.kind, m.V)
         soc = sum(max((t for t in range(len(sol)) if sol[t][i] != ctx.goal_states[i]), default=-1) + 1
                   for i in range(n))
         row.update(makespan_steps=len(sol) - 1, makespan_s=(len(sol) - 1) * p.step_dt,
@@ -84,11 +88,12 @@ def run_oneshot(job: dict) -> dict:
 
 def run_lifelong(job: dict) -> dict:
     map_name, gen, n, seed = job["map"], job["gen"], job["agents"], job["seed"]
-    p = KinoParams(generator=gen)
+    p = KinoParams(generator=gen, validity=job.get("validity", "static"))
     # equal simulated time for every generator (A's unit step is shorter than dt)
     steps = int(np.ceil(job["sim_seconds"] / p.step_dt))
     g, m, ht = _model(map_name, p)
-    row = dict(map=map_name, gen=gen, agents=n, seed=seed, steps=steps, success=0, error="")
+    row = dict(map=map_name, gen=gen, validity=p.validity, agents=n, seed=seed, steps=steps,
+               success=0, error="")
     try:
         R = RealTimeRunner(g, p, n, seed=seed, model=m, htab=ht, verify_each_step=True)
         R.run(steps)
@@ -190,6 +195,8 @@ def main() -> None:
                     help="lifelong simulated time per run [s]")
     ap.add_argument("--lifelong-seeds", type=int, default=2)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    ap.add_argument("--validity", choices=["static", "time"], default="static",
+                    help="static = mode C (§3.6), time = mode Ct (§12-16)")
     ap.add_argument("--out", default="bench/out")
     a = ap.parse_args()
     out = Path(a.out)
@@ -198,7 +205,8 @@ def main() -> None:
     oneshot, lifelong = [], []
     with ProcessPoolExecutor(a.jobs) as ex:
         if a.mode in ("oneshot", "all"):
-            jobs = [dict(map=mp, gen=g, agents=n, seed=s, time_limit_s=a.time_limit)
+            jobs = [dict(map=mp, gen=g, agents=n, seed=s, time_limit_s=a.time_limit,
+                         validity=a.validity)
                     for mp in a.maps for g in a.oneshot_gens for n in a.agents for s in range(a.seeds)]
             for r in ex.map(run_oneshot, jobs):
                 oneshot.append(r)
@@ -206,7 +214,8 @@ def main() -> None:
                       f'{r["plan_time_ms"]:.0f}ms', flush=True)
             _write(out / "oneshot.csv", oneshot)
         if a.mode in ("lifelong", "all"):
-            jobs = [dict(map=mp, gen=g, agents=n, seed=s, sim_seconds=a.sim_seconds)
+            jobs = [dict(map=mp, gen=g, agents=n, seed=s, sim_seconds=a.sim_seconds,
+                         validity=a.validity)
                     for mp in a.maps for g in a.lifelong_gens for n in a.agents
                     for s in range(a.lifelong_seeds)]
             for r in ex.map(run_lifelong, jobs):

@@ -12,3 +12,5 @@ replan_hz: 10
 heuristic: exact         # exact | approx
 tracking_margin_cells: 0.5
 unit_dt: null            # baseline A step [s]; null = c / v_max
+validity: static         # static = mode C (§3.6) | time = mode Ct (§12-16)
+clearance_cells: 0.0     # mode Ct only: extra separation added to the footprint width

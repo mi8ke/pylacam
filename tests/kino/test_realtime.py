@@ -77,3 +77,70 @@ def test_logging_and_snapshot(tmp_path):
     out = tmp_path / "snap.png"
     draw_config(g, m, R.history[-2], actions=[tuple(a) for a in acts], goals=R.goals, path=out)
     assert out.stat().st_size > 1000
+
+
+# ------------------------------------------------------------- mode Ct (§12-16)
+def test_I2t_realtime_mode_Ct_100_agents():
+    from pycam.kino.verify import check_solution_time
+
+    g = warehouse_map()
+    p = KinoParams(generator="C", validity="time")
+    R = RealTimeRunner(g, p, 100, seed=1)
+    R.run(I2_STEPS)  # raises InvariantViolation if I_T fails on any commit
+    s = R.summary()
+    assert s["violations"] == 0
+    assert s["tasks_done"] > 0
+    assert check_solution_time(g.passable, p.footprint, R.history, "accel", R.m.V) is None
+    rep = physical_replay(R.history, p.cell_size, p.dt, p.a_max, p.accel_limit_mode,
+                          v_max=p.v_level_max_phys)
+    assert rep["violations"] == []
+    # centres may come closer than in mode C only where footprints still do not overlap
+    assert s["min_dist_m"] >= 3 * p.cell_size - 1e-6
+
+
+def test_I3t_lag_brakes_followers_too():
+    g = warehouse_map()
+    p = KinoParams(generator="C", validity="time")
+    budget = 1.0 / p.replan_hz
+    delay = DelaySpec(plan_delay_s={15: budget * 1.5},
+                      agent_lag=[(i, 10, 60, 0.8) for i in range(0, 40, 4)])
+    R = RealTimeRunner(g, p, 40, seed=2, delay=delay)
+    R.run(70)
+    m = R.m
+    rec15 = R.records[15]
+    assert rec15.overrun and rec15.source == "beta"
+    assert R.anomaly_log, "lag never detected"
+    n_extra = 0
+    for rec in R.records:
+        if not rec.anomalies:
+            continue
+        assert set(rec.anomalies) <= set(rec.forced)
+        n_extra += len(set(rec.forced) - set(rec.anomalies))
+        Q1, Q2 = R.history[rec.k + 1], R.history[rec.k + 2]
+        for i in rec.forced:
+            assert Q2[i] == m.step(Q1[i], m.beta(Q1[i]))
+    assert R.summary()["violations"] == 0
+    print("followers braked beyond the lagging agents:", n_extra)
+
+
+def test_brake_closure_follows_shared_space():
+    """Closure over overlapping reservation regions of the executing transition."""
+    from pycam.kino import AgentState as S
+    from pycam.kino.grid import KGrid
+
+    a = np.zeros((7, 60), dtype=bool)
+    a[2:5, :] = True
+    a[2:5, 0:2] = False
+    g = KGrid(a, pickups=[(41, 3)], deliveries=[(55, 3)])
+    pt = KinoParams(validity="time")
+    R = RealTimeRunner(g, pt, 1, seed=0)
+    # platoon of three moving +x in contact, a fourth far away
+    Qa = (S(10, 3), S(13, 3), S(16, 3), S(40, 3))
+    Qb = (S(11, 3, 1, 0), S(14, 3, 1, 0), S(17, 3, 1, 0), S(40, 3))
+    R.history = [Qa, Qb]
+    assert R.brake_closure([2]) == [0, 1, 2]  # the leader lags: everyone behind brakes
+    assert R.brake_closure([3]) == [3]
+    pc = KinoParams()  # mode C: regions are disjoint, nothing to add
+    Rc = RealTimeRunner(g, pc, 1, seed=0)
+    Rc.history = [Qa, Qb]
+    assert Rc.brake_closure([2]) == [2]

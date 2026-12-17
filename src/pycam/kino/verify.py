@@ -222,3 +222,166 @@ def accel_reversals(configs, kind: str = "accel") -> int:
                         total += 1
                     last = a
     return total
+
+
+# ------------------------------------------------------------- mode Ct (§12-16)
+# Independent of ct.py: trajectories are re-simulated from the §3.1/§3.4
+# definitions and separation is *proved* by bisection with a Taylor bound
+# (no root finding).  An interval that cannot be proved separated down to
+# ``min_width`` counts as a collision (conservative).
+
+CT_DELTA = 1e-6
+
+
+def _trajectory(s: State, s2: State, kind: str) -> list[tuple[float, ...]]:
+    """Per-step polynomials (x0, x1, x2, y0, y1, y2) of x(τ) = x0 + x1 τ + x2 τ²,
+    absolute coordinates: the step s -> s2, then braking until rest."""
+    out = []
+    if kind == "unit":
+        out.append((s[0], s2[0] - s[0], 0, s[1], s2[1] - s[1], 0))
+        return out
+    out.append((s[0], 2 * s[2], s2[2] - s[2], s[1], 2 * s[3], s2[3] - s[3]))
+    x, y, vx, vy = s2[0], s2[1], s2[2], s2[3]
+    guard = 0
+    while vx != 0 or vy != 0:
+        nvx, nvy = vx - _sgn(vx), vy - _sgn(vy)
+        out.append((x, 2 * vx, nvx - vx, y, 2 * vy, nvy - vy))
+        x, y = x + vx + nvx, y + vy + nvy
+        vx, vy = nvx, nvy
+        guard += 1
+        assert guard < 1000
+    return out
+
+
+def _final(traj: list[tuple[float, ...]]) -> tuple[float, float]:
+    a = traj[-1]
+    return (a[0] + a[1] + a[2], a[3] + a[4] + a[5])
+
+
+def _axis_far(p0: float, p1: float, p2: float, lo: float, hi: float, W: float) -> bool:
+    """Prove |p(τ)| >= W on [lo, hi] for p = p0 + p1 τ + p2 τ² (Taylor at the midpoint)."""
+    m = 0.5 * (lo + hi)
+    r = 0.5 * (hi - lo)
+    val = p0 + p1 * m + p2 * m * m
+    der = p1 + 2 * p2 * m
+    return abs(val) - abs(der) * r - abs(p2) * r * r >= W
+
+
+def pair_step_separated(dx: tuple, dy: tuple, Wx: float, Wy: float,
+                        min_width: float = 1e-10) -> bool:
+    """True iff the step [0, 1] is proved collision-free for difference polynomials dx, dy."""
+    stack = [(0.0, 1.0)]
+    while stack:
+        lo, hi = stack.pop()
+        if _axis_far(*dx, lo, hi, Wx) or _axis_far(*dy, lo, hi, Wy):
+            continue
+        m = 0.5 * (lo + hi)
+        vx = dx[0] + dx[1] * m + dx[2] * m * m
+        vy = dy[0] + dy[1] * m + dy[2] * m * m
+        if abs(vx) < Wx and abs(vy) < Wy:
+            return False  # a witness of collision
+        if hi - lo < min_width:
+            return False  # cannot prove: conservative
+        stack.append((lo, m))
+        stack.append((m, hi))
+    return True
+
+
+def trajectories_separated(Ti, Tj, Wx: float, Wy: float) -> bool:
+    fi, fj = _final(Ti), _final(Tj)
+    rest_i = (fi[0], 0, 0, fi[1], 0, 0)
+    rest_j = (fj[0], 0, 0, fj[1], 0, 0)
+    for t in range(max(len(Ti), len(Tj))):
+        a = Ti[t] if t < len(Ti) else rest_i
+        b = Tj[t] if t < len(Tj) else rest_j
+        dx = (b[0] - a[0], b[1] - a[1], b[2] - a[2])
+        dy = (b[3] - a[3], b[4] - a[4], b[5] - a[5])
+        if not pair_step_separated(dx, dy, Wx, Wy):
+            return False
+    return abs(fj[0] - fi[0]) >= Wx or abs(fj[1] - fi[1]) >= Wy
+
+
+def _widths(footprint, clearance: float) -> tuple[float, float]:
+    xs = [d[0] for d in footprint]
+    ys = [d[1] for d in footprint]
+    return (max(xs) - min(xs) + 1 + clearance - CT_DELTA,
+            max(ys) - min(ys) + 1 + clearance - CT_DELTA)
+
+
+def _bbox(T, Wx: float, Wy: float) -> tuple[float, float, float, float]:
+    """Axis-aligned box of the centre over the whole trajectory, grown by W/2 each side."""
+    xs, ys = [], []
+    for c in T:
+        for k, acc in ((0, xs), (3, ys)):
+            p0, p1, p2 = c[k], c[k + 1], c[k + 2]
+            acc += [p0, p0 + p1 + p2]
+            if p2 != 0:
+                tv = -p1 / (2 * p2)
+                if 0 < tv < 1:
+                    acc.append(p0 + p1 * tv + p2 * tv * tv)
+    return (min(xs) - Wx / 2, max(xs) + Wx / 2, min(ys) - Wy / 2, max(ys) + Wy / 2)
+
+
+def _pairs_near(Ts, Wx, Wy):
+    boxes = np.array([_bbox(T, Wx, Wy) for T in Ts])
+    n = len(Ts)
+    out = []
+    for i in range(n):
+        ov = ((boxes[i + 1:, 0] < boxes[i, 1]) & (boxes[i, 0] < boxes[i + 1:, 1])
+              & (boxes[i + 1:, 2] < boxes[i, 3]) & (boxes[i, 2] < boxes[i + 1:, 3]))
+        out += [(i, i + 1 + int(k)) for k in np.nonzero(ov)[0]]
+    return out
+
+
+def check_transition_time(
+    passable: np.ndarray, footprint, Q: Sequence[State], Q2: Sequence[State],
+    kind: str = "accel", V: int = 3, clearance: float = 0.0,
+) -> str | None:
+    """Mode Ct (Ct-5): kinematics, R obstacle-free, and T(Q_i, a_i) pairwise apart for t >= 0."""
+    if len(Q) != len(Q2):
+        return "length mismatch"
+    rr = RegionRaster(passable, footprint)
+    Ts = []
+    for i, (s, s2) in enumerate(zip(Q, Q2)):
+        why = kinematic_ok(s, s2, kind, V)
+        if why:
+            return f"agent {i}: {why}"
+        m, inside = rr.sweep(s, s2)
+        b, inside_b = rr.brake(s2) if kind == "accel" else rr.sweep(s2, s2)
+        if not (inside and inside_b) or ((m | b) & ~rr.P).any():
+            return f"agent {i}: region hits a static obstacle"
+        Ts.append(_trajectory(s, s2, kind))
+    Wx, Wy = _widths(footprint, clearance)
+    for i, j in _pairs_near(Ts, Wx, Wy):
+        if not trajectories_separated(Ts[i], Ts[j], Wx, Wy):
+            return f"agents {i},{j}: trajectories collide"
+    return None
+
+
+def check_invariant_time(passable: np.ndarray, footprint, Q: Sequence[State],
+                         kind: str = "accel", clearance: float = 0.0) -> bool:
+    """I_T(Q) (Ct-4): braking trajectories obstacle-free and pairwise apart."""
+    rr = RegionRaster(passable, footprint)
+    Ts = []
+    for s in Q:
+        b, inside = rr.brake(s) if kind == "accel" else rr.sweep(s, s)
+        if not inside or (b & ~rr.P).any():
+            return False
+        if kind == "unit" or (s[2] == 0 and s[3] == 0):
+            Ts.append([(s[0], 0, 0, s[1], 0, 0)])
+        else:
+            nvx, nvy = s[2] - _sgn(s[2]), s[3] - _sgn(s[3])
+            s2 = (s[0] + s[2] + nvx, s[1] + s[3] + nvy, nvx, nvy)
+            Ts.append(_trajectory(s, s2, kind))
+    Wx, Wy = _widths(footprint, clearance)
+    return all(trajectories_separated(Ts[i], Ts[j], Wx, Wy) for i, j in _pairs_near(Ts, Wx, Wy))
+
+
+def check_solution_time(passable, footprint, configs, kind: str = "accel", V: int = 3,
+                        clearance: float = 0.0) -> str | None:
+    for t in range(len(configs) - 1):
+        why = check_transition_time(passable, footprint, configs[t], configs[t + 1], kind, V,
+                                    clearance)
+        if why:
+            return f"t={t}: {why}"
+    return None
